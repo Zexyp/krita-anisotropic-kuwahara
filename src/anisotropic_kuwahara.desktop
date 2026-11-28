@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=anisotropic_kuwahara
+X-Python-2-Compatible=false
+X-Krita-Manual=Manual.html
+Name=Anisotropic Kuwahara
+Comment=sigh
