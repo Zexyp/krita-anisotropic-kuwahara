@@ -1,16 +1,142 @@
-<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-
-<html>
+<html lang="en">
 <head>
-    <title>Anisotropic Kuwahara Extension Documentation</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Document \(o_o)/</title>
+    <link rel="stylesheet" href="font/Bitter/style.css">
+    <link rel="stylesheet" href="font/JetBrains Mono/style.css">
+    <style>
+    body {
+        font-family: "Bitter";
+        font-size: 12pt;
+    }
+    pre, code {
+        font-family: "JetBrains Mono";
+    }
+    h1, h2, h3, h4, h5, h6 {
+        break-after: avoid;
+        page-break-after: avoid;
+        -pdf-keep-with-next: true; /* xhtml2pdf is dumb */
+    }
+    figure, pre code {
+        -pdf-keep-with-next: true; /* xhtml2pdf is extra dumb */
+    }
+
+    </style>
 </head>
 <body>
-    <h3>Extension template documentation</h3>
-    Tell people about what your script does here.
-    This is an html document so you can format it with html tags.
-    <h3>Usage</h3>
-    Tell people how to use your script here.
+<h1>Anisotropic Kuwahara</h1>
+<p>A GPU-accelerated filter plugin for <strong>Krita 5</strong> that applies structure-adaptive <strong>Anisotropic Kuwahara Filtering</strong> to create painterly, edge-preserving brush stroke effects.</p>
+<blockquote>
+<p><strong>Note:</strong> All required dependencies are packaged directly with this plugin—no separate Python library installation is needed.</p>
+</blockquote>
+<hr />
+<h2>Overview &amp; Workflow</h2>
+<ol>
+<li>Select the layer you want to stylize in Krita.</li>
+<li>Open the filter from menu: <strong>Filter → Artistic → Anisotropic Kuwahara...</strong>.</li>
+<li>Use the interactive preview canvas to inspect your image (can hold <code>Ctrl</code> to select a smaller box for faster rendering).</li>
+<li>Adjust the settings in located in sidebar and click <strong>Refresh</strong> (or enable <strong>Auto Refresh</strong>).</li>
+<li>Click <strong>Add Layer</strong> create the result as a new layer in your document, or <strong>Cancel</strong> to close the dialog.</li>
+</ol>
+<hr />
+<h2>Interactive Canvas</h2>
+<p>The left displays an interactive preview of selected active layer.
+While unrendered or awaiting an update, a checkerboard overlay indicates the preview target.</p>
+<h3>Mouse Controls</h3>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">Action</th>
+<th style="text-align:left">Input</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><strong>Pan View</strong></td>
+<td style="text-align:left"><code>Left-Click + Drag</code> or <code>Middle-Click + Drag</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Zoom In / Out</strong></td>
+<td style="text-align:left"><code>Mouse Wheel</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Preview Region Selection</strong></td>
+<td style="text-align:left"><code>Ctrl + Left-Click + Drag</code></td>
+</tr>
+<tr>
+<td style="text-align:left"><strong>Clear Selection</strong></td>
+<td style="text-align:left"><code>Double Left-Click</code> or just <code>Ctrl + Left-Click</code> canvas</td>
+</tr>
+</tbody>
+</table>
+<h3>Keyboard Shortcuts</h3>
+<p><em>Click the preview canvas first to give it keyboard focus.</em></p>
+<table>
+<thead>
+<tr>
+<th style="text-align:left">Key</th>
+<th style="text-align:left">Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:left"><code>Arrow Keys</code></td>
+<td style="text-align:left">Pan view</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>+</code>, <code>=</code></td>
+<td style="text-align:left">Zoom in</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>-</code>, <code>_</code></td>
+<td style="text-align:left">Zoom out</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>0</code></td>
+<td style="text-align:left">Match pixels (will be 1:1)</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>F</code>, <code>Home</code></td>
+<td style="text-align:left">Fit image</td>
+</tr>
+<tr>
+<td style="text-align:left"><code>.</code></td>
+<td style="text-align:left">Fit selection</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>Filter Settings &amp; Controls</h2>
+<h3>Parameters</h3>
+<p>-<strong>Kuwahara</strong>
+- <strong>Radius</strong>
+Controls the overall size of the brushstroke filter kernel. Larger values produce broader, more abstract paint strokes; smaller values preserve finer detail.
+- <strong>Alpha</strong>
+Controls the eccentricity (elongation) of the filter ellipse along image edges. Lower values stretch strokes more aggressively along contours; <code>1.00</code> provides balanced directional smoothing.
+- <strong>Hardness</strong>
+Controls the sharpness (<em>q</em>) of sector weighting. Higher values produce crisper, harder-edged color regions between brushstrokes; lower values blend neighboring sectors more softly.</p>
+<h3>Diagnostics</h3>
+<ul>
+<li><strong>Pass</strong> - Inspect intermediate stages of the GPU shader pipeline:
+<ul>
+<li><strong>Output</strong> - The final painterly Anisotropic Kuwahara result.</li>
+<li><strong>Structure</strong> - Raw local structure gradients computed via sobel operators.</li>
+<li><strong>Blur</strong> - Gaussian-smoothed structure used to stabilize edge directions.</li>
+<li><strong>Orientation</strong> - Local tangent vectors, flow angle (φ), and edge anisotropy (<em>A</em>).</li>
+</ul>
+</li>
+</ul>
+<h3>Actions</h3>
+<ul>
+<li><strong>Defaults</strong> - Resets to their default values.</li>
+<li><strong>Realtime</strong> - When checked, sliders continuously updates while dragging instead of once you release them.</li>
+<li><strong>Refresh</strong> - Manually renders the preview.</li>
+<li><strong>Auto Refresh</strong> - Automatically re-renders the preview whenever a setting or selection changes.</li>
+<li><strong>Add Layer</strong> - Applies the on a new layer.</li>
+<li><strong>Cancel</strong> - Discards and closes the dialog.</li>
+</ul>
 
 </body>
 </html>

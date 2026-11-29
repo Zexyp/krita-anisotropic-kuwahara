@@ -108,7 +108,7 @@ class GLFilterWindow(QDialog):
         return super().accept()
 
 class Sidebar(QWidget):
-    def __init__(self, parent=None, filter: Filter=None):
+    def __init__(self, parent=None, filter: Filter = None):
         super().__init__(parent)
 
         self.props_changed = None
@@ -125,6 +125,10 @@ class Sidebar(QWidget):
     def build_options(self, layout):
         layout_header_sal = QHBoxLayout(self)
         layout_header_sal.addWidget(QLabel("<b>Saliency</b>"))
+        layout_header_sal.addStretch()
+        self.check_sal_enable = QCheckBox()
+        self.check_sal_enable.clicked.connect(self.update_props)
+        layout_header_sal.addWidget(self.check_sal_enable)
         self.btn_sal_visible = QPushButton()
         def toggle_sal_visible(checked):
             if checked:
@@ -137,7 +141,6 @@ class Sidebar(QWidget):
         self.btn_sal_visible.setCheckable(True)
         self.btn_sal_visible.setChecked(False)
         self.btn_sal_visible.clicked.connect(toggle_sal_visible)
-        layout_header_sal.addStretch()
         layout_header_sal.addWidget(self.btn_sal_visible)
         #layout.addLayout(layout_header_sal)
 
@@ -167,8 +170,8 @@ class Sidebar(QWidget):
         layout.addWidget(QLabel("<b>Kuwahara</b>"))
         self.slider_kuwa_radius_flt =\
             self.create_slider(layout, "Radius", (50, 2400))
-        self.slider_kuwa_alpha_fac =\
-            self.create_slider(layout, "Alpha", (100, 1000))
+        self.slider_kuwa_alpha_flt =\
+            self.create_slider(layout, "Alpha", (10, 200))
         self.slider_kuwa_spill_flt =\
             self.create_slider(layout, "Hardness", (1, 1600))
 
@@ -201,6 +204,7 @@ class Sidebar(QWidget):
         return slider
 
     def set_defaults(self):
+        self.check_sal_enable.setChecked(True)
         self.combo_sal_method.setCurrentText("GMBR")
         self.slider_sal_propagation_fac.setValue(990)
         self.slider_sal_segments.setValue(200)
@@ -209,7 +213,7 @@ class Sidebar(QWidget):
 
         self.combo_kuwa_pass.setCurrentText("Output")
         self.slider_kuwa_radius_flt.setValue(600)
-        self.slider_kuwa_alpha_fac.setValue(1000)
+        self.slider_kuwa_alpha_flt.setValue(100)
         self.slider_kuwa_spill_flt.setValue(800)
 
     def update_props(self):
@@ -217,6 +221,7 @@ class Sidebar(QWidget):
 
         self.filter.show_sal = self.btn_sal_visible.isChecked()
 
+        self.filter.sal_enable = self.check_sal_enable.isChecked()
         self.filter.sal_method = self.combo_sal_method.currentText()
         self.filter.sal_propagation = self.slider_sal_propagation_fac.value() / 1000
         self.filter.sal_segments = self.slider_sal_segments.value()
@@ -226,7 +231,7 @@ class Sidebar(QWidget):
         kuwa_pass = self.combo_kuwa_pass.currentText().lower()
         self.filter.kuwa_early = None if kuwa_pass == "output" else kuwa_pass
         self.filter.kuwa_radius = self.slider_kuwa_radius_flt.value() / 100
-        self.filter.kuwa_alpha = self.slider_kuwa_alpha_fac.value() / 1000
+        self.filter.kuwa_alpha = self.slider_kuwa_alpha_flt.value() / 100
         self.filter.kuwa_q = self.slider_kuwa_spill_flt.value() / 100
 
         if callable(self.props_changed):
@@ -397,7 +402,9 @@ class ImageView(QWidget):
                 self.zoom_out()
             case Qt.Key_0:
                 self.reset_view()
-            case Qt.Key_F | Qt.Key_Period:
+            case Qt.Key_Period:
+                self.fit_to_view(self.selection)
+            case Qt.Key_F | Qt.Key_Home:
                 self.fit_to_view()
             case _:
                 super().keyPressEvent(event)
@@ -468,29 +475,29 @@ class ImageView(QWidget):
         self.fit_to_view()
         self.update()
 
-    def fit_to_view(self):
+    def fit_to_view(self, rect=None):
         if self.pixmap is None or self.pixmap.isNull():
+            return
+
+        target = rect if rect is not None else self.pixmap.rect()
+        if target.width() <= 0 or target.height() <= 0:
             return
 
         view_width = self.width()
         view_height = self.height()
-        img_size = self.pixmap.size()
-        
-        if img_size.width() == 0 or img_size.height() == 0:
-            return
 
-        scale_x = view_width / img_size.width()
-        scale_y = view_height / img_size.height()
+        scale_x = view_width / target.width()
+        scale_y = view_height / target.height()
 
         # set scale
         self.scale = min(scale_x, scale_y)
-        
-        scaled_w = img_size.width() * self.scale
-        scaled_h = img_size.height() * self.scale
+
+        scaled_w = target.width() * self.scale
+        scaled_h = target.height() * self.scale
 
         # center
-        offset_x = (view_width - scaled_w) / 2.0
-        offset_y = (view_height - scaled_h) / 2.0
+        offset_x = (view_width - scaled_w) / 2.0 - target.x() * self.scale
+        offset_y = (view_height - scaled_h) / 2.0 - target.y() * self.scale
         self.offset = QPointF(offset_x, offset_y)
 
     def can_interact(self):

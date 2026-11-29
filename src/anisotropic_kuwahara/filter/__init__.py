@@ -11,6 +11,7 @@ class Filter():
         self.width = width
         self.height = height
 
+        self.sal_enable          = True
         self.show_sal            = False
         self.sal_method          = "GMBR"
         self.sal_segments        = 200
