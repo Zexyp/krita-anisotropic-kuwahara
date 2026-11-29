@@ -61,39 +61,49 @@ def build_affinity(labels, colors, color_influence):
     return numpy.where(edges, numpy.exp(-color_dist / color_influence), 0.0)
 
 def normalize(v):
+    # play it safe and don't divide by zero
+    # can't wait for max - min to be exactly -1e-12
     return (v - v.min()) / (v.max() - v.min() + 1e-12)
 
 def saliency_gmbr(rgb, n_segments=200, compactness=10.0, propagation=0.99, color_influence=0.1):
     float_img = img_as_float(rgb)
     labels = superpixels(float_img, n_segments, compactness)
     colors = node_colors(float_img, labels)
-    weights_matrix = build_affinity(labels, colors, color_influence)
-    num_labels = weights_matrix.shape[0]
+    weights = build_affinity(labels, colors, color_influence)
+    num_labels = weights.shape[0]
 
-    propagation_matrix = numpy.diag(weights_matrix.sum(axis=1)) - propagation * weights_matrix
-    inverse_matrix = numpy.linalg.inv(propagation_matrix)
-    inverse_diagonal = numpy.diag(inverse_matrix).copy()
+    connection_propagation = numpy.diag(weights.sum(axis=1)) - propagation * weights
+    inverse = numpy.linalg.inv(connection_propagation)
+    inverse_diagonal = numpy.diag(inverse).copy()
 
-    def propagate(query_indicators):
-        if query_indicators.ndim == 2:
-            return inverse_matrix @ query_indicators - inverse_diagonal[:, None] * query_indicators
-        return inverse_matrix @ query_indicators - inverse_diagonal * query_indicators
+    def propagate(query):
+        # compute how each query influences every superpixel
+        propagated = inverse @ query
 
-    side_superpixel_ids = [
+        # remove self contribution
+        if query.ndim == 2:
+            self_contribution = inverse_diagonal[:, None] * query
+        else:
+            self_contribution = inverse_diagonal * query
+
+        return propagated - self_contribution
+
+    side_labels = [
         numpy.unique(labels[0]),
         numpy.unique(labels[-1]),
         numpy.unique(labels[:, 0]),
         numpy.unique(labels[:, -1]),
     ]
 
-    query_indicators = numpy.zeros((num_labels, 4))
-    for side_index, ids in enumerate(side_superpixel_ids):
-        query_indicators[ids, side_index] = 1.0
+    # we want all the from edges
+    indicators = numpy.zeros((num_labels, 4))
+    for side_index, ids in enumerate(side_labels):
+        indicators[ids, side_index] = 1.0
     
-    propagated_scores = propagate(query_indicators)
+    scores = propagate(indicators)
     background_saliency = numpy.ones(num_labels)
     for side_index in range(4):
-        background_saliency *= 1.0 - normalize(propagated_scores[:, side_index])
+        background_saliency *= 1.0 - normalize(scores[:, side_index])
     background_saliency = normalize(background_saliency)
 
     threshold = background_saliency[labels].mean()
@@ -105,12 +115,21 @@ def saliency_gmbr(rgb, n_segments=200, compactness=10.0, propagation=0.99, color
     return foreground_saliency[labels]
 
 def saliency_ft(rgb):
+    # lightness g-r b-y
     lab = color.rgb2lab(img_as_float(rgb))
     mean = lab.reshape(-1, 3).mean(axis=0)
+
     blur = filters.gaussian(lab, sigma=1.1, channel_axis=-1, preserve_range=True)
+
+    # difference blurred and mean color
+    # basically how much the color differs against the surrounding ones
     distance = numpy.sqrt(((blur - mean) ** 2).sum(axis=-1))
 
     d_min, d_max = distance.min(), distance.max()
+
+    # don't divide by 0 please
     if d_max == d_min:
         return numpy.zeros_like(distance)
+
+    # normalize
     return (distance - d_min) / (d_max - d_min)

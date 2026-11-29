@@ -1,15 +1,19 @@
 from functools import wraps
 
 import moderngl
-import numpy as np
+import numpy
 from krita import Extension, Krita
 from PyQt5.QtWidgets import QMessageBox, QMenu, QDialog
 from PyQt5.QtGui import QOpenGLContext
 
 from . import log
 
-ICON_VISIBLE = Krita.instance().icon("visible")
-ICON_NOVISIBLE = Krita.instance().icon("novisible")
+_app = Krita.instance()
+ICON_VISIBLE = _app.icon("visible")
+ICON_NOVISIBLE = _app.icon("novisible")
+ICON_OK = _app.icon("dialog-ok")
+ICON_CANCEL = _app.icon("dialog-cancel")
+ICON_REFRESH = _app.icon("view-refresh")
 
 def preserve_gl_context(func):
     @wraps(func)
@@ -38,6 +42,12 @@ class AnisotropicKuwahara(Extension):
         self.action = window.createAction("anisotropic_kuwahara", "Anisotropic Kuwahara...", "Filter/artistic_filters")
         self.action.triggered.connect(self._apply)
 
+    def _rgba_swapped(self, data, w, h):
+        result = numpy.frombuffer(data, dtype=numpy.uint8).reshape(h, w, 4)
+        result = result.reshape(h, w, 4)
+        result = numpy.ascontiguousarray(result[:, :, [2, 1, 0, 3]])
+        return result.tobytes()
+
     def _apply(self):
         if (doc := self.app.activeDocument()) is None:
             QMessageBox.warning(None, "Anisotropic Kuwahara", "Filter isn't available at the moment.\n(Krita is such a pain in the ass when you try to just disable a simple menu item)")
@@ -60,24 +70,23 @@ class AnisotropicKuwahara(Extension):
 
         w, h = doc.width(), doc.height()
         raw = bytes(node.pixelData(0, 0, w, h))
+        rgba = self._rgba_swapped(raw, w, h)
 
         dialog = GLFilterWindow(parent=main_window,
-                                data=raw,
+                                data=rgba,
                                 width=w,
                                 height=h)
         if dialog.exec_() == QDialog.Accepted:
-            print("Filter applied!")
+            log("applying")
+            result = dialog.filter.update(0, 0, w, h)
+            
+            destnode = doc.createNode("Kuwahara", "paintlayer")
+            doc.rootNode().addChildNode(destnode, None)
+
+            destnode.setPixelData(self._rgba_swapped(result, w, h), 0, 0, w, h)
         else:
-            print("Filter cancelled.")
-        return
-
-        destnode = doc.createNode("Kuwahara", "paintlayer")
-        doc.rootNode().addChildNode(destnode, None)
-        
-        w, h = doc.width(), doc.height()
-        
-        raw = bytes(node.pixelData(0, 0, w, h))
-
-        destnode.setPixelData(self._run(raw, w, h, node.colorDepth(), node.colorModel()), 0, 0, w, h)
+            log("canceled")
+            return
 
         doc.refreshProjection()
+

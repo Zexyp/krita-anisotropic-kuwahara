@@ -5,7 +5,7 @@ from PyQt5.QtCore import Qt, QPointF, QTimer, QRectF, QPoint, QRect
 from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
 
-from . import log, ICON_VISIBLE, ICON_NOVISIBLE
+from . import log, ICON_VISIBLE, ICON_NOVISIBLE, ICON_REFRESH, ICON_CANCEL, ICON_OK
 from .filter import Filter
 
 class GLFilterWindow(QDialog):
@@ -28,7 +28,7 @@ class GLFilterWindow(QDialog):
         ## view
         self.viewer = ImageView(self)
         splitter.addWidget(self.viewer)
-        image = QImage(data, width, height, width * 4, QImage.Format_RGBA8888).rgbSwapped()
+        image = QImage(data, width, height, width * 4, QImage.Format_RGBA8888)
         self.viewer.set_pixmap(QPixmap.fromImage(image))
 
         ## options
@@ -38,29 +38,26 @@ class GLFilterWindow(QDialog):
         layout_sidebar = self.sidebar.layout()
 
         btn_refresh = QPushButton("Refresh")
+        btn_refresh.setIcon(ICON_REFRESH)
         btn_refresh.clicked.connect(self.update_render)
         layout_sidebar.addWidget(btn_refresh)
 
-        check_refresh = QCheckBox("Auto Refresh")
-        check_refresh.clicked.connect(lambda: self.update_render() if check_refresh else None)
-        def on_selection_changed(sender):
-            if check_refresh.isChecked():
-                if sender.selection:
-                    self.update_render(sender.selection.x(),
-                                       sender.selection.y(),
-                                       sender.selection.width(),
-                                       sender.selection.height())
-                else:
-                    self.update_render()
-        self.viewer.selection_changed = on_selection_changed
-        layout_sidebar.addWidget(check_refresh)
+        self.check_refresh = QCheckBox("Auto Refresh")
+        self.check_refresh.clicked.connect(self._auto_refresh_handler)
+        layout_sidebar.addWidget(self.check_refresh)
+
+        ### events
+        self.sidebar.props_changed = lambda _: self._auto_refresh_handler()
+        self.viewer.selection_changed = lambda _: self._auto_refresh_handler()
 
         ## footer
         layout_sidebar.addStretch()
         
         btn_apply = QPushButton("Add Layer")
+        btn_apply.setIcon(ICON_OK)
         btn_apply.clicked.connect(self.accept)
         btn_cancel = QPushButton("Cancel")
+        btn_cancel.setIcon(ICON_CANCEL)
         btn_cancel.clicked.connect(self.reject)
         layout_buttons = QHBoxLayout()
         layout_buttons.addWidget(btn_apply)
@@ -75,18 +72,19 @@ class GLFilterWindow(QDialog):
 
         layout.addWidget(splitter)
 
+    def _auto_refresh_handler(self):
+        if self.check_refresh.isChecked():
+            self.update_render()
 
     def show_error(self, e):
         log("".join(traceback.format_exception(e)))
         
         msg_box = QMessageBox(self)
         msg_box.setIcon(QMessageBox.Critical)
-        msg_box.setWindowTitle("Error")
-        msg_box.setText("gl error")
+        msg_box.setWindowTitle("Error — Anisotropic Kuwahara")
+        msg_box.setText("Filter has encountered an unexpected error.")
         msg_box.setDetailedText(str(e))
         msg_box.exec_()
-
-        QTimer.singleShot(0, self.reject)
 
     def update_render(self, x = None, y = None, w = None, h = None):
         if any(i is None for i in (x, y, w, h)):
@@ -115,6 +113,7 @@ class Sidebar(QWidget):
 
         self.props_changed = None
         self.filter = filter
+        self.sliders = []
 
         layout = QVBoxLayout(self)
 
@@ -126,7 +125,7 @@ class Sidebar(QWidget):
     def build_options(self, layout):
         layout_header_sal = QHBoxLayout(self)
         layout_header_sal.addWidget(QLabel("<b>Saliency</b>"))
-        self.btn_sal_visible = QPushButton(self)
+        self.btn_sal_visible = QPushButton()
         def toggle_sal_visible(checked):
             if checked:
                 self.btn_sal_visible.setIcon(ICON_VISIBLE)
@@ -140,47 +139,66 @@ class Sidebar(QWidget):
         self.btn_sal_visible.clicked.connect(toggle_sal_visible)
         layout_header_sal.addStretch()
         layout_header_sal.addWidget(self.btn_sal_visible)
-        layout.addLayout(layout_header_sal)
+        #layout.addLayout(layout_header_sal)
 
-        layout.addWidget(QLabel("Method"))
+        #layout.addWidget(QLabel("Method"))
         self.combo_sal_method = QComboBox()
         self.combo_sal_method.addItems(["GMBR", "FT"])
         self.combo_sal_method.currentTextChanged.connect(self.update_props)
-        layout.addWidget(self.combo_sal_method)
+        #layout.addWidget(self.combo_sal_method)
 
-        self.box_sal = QGroupBox(self)
+        self.box_sal = QGroupBox()
         layout_box = QVBoxLayout()
 
-        layout_box.addWidget(QLabel("Propagation"))
-        self.slider_sal_propagation_fac = QSlider(Qt.Horizontal)
-        self.slider_sal_propagation_fac.setRange(1, 1000)
-        self.slider_sal_propagation_fac.valueChanged.connect(self.update_props)
-        layout_box.addWidget(self.slider_sal_propagation_fac)
-
-        layout_box.addWidget(QLabel("Segments"))
-        self.slider_sal_segments = QSlider(Qt.Horizontal)
-        self.slider_sal_segments.setRange(10, 400)
-        self.slider_sal_segments.valueChanged.connect(self.update_props)
-        layout_box.addWidget(self.slider_sal_segments)
-
-        layout_box.addWidget(QLabel("Compactness"))
-        self.slider_sal_compactness = QSlider(Qt.Horizontal)
-        self.slider_sal_compactness.setRange(1, 20)
-        self.slider_sal_compactness.valueChanged.connect(self.update_props)
-        layout_box.addWidget(self.slider_sal_compactness)
-
-        layout_box.addWidget(QLabel("Color Influence"))
-        self.slider_sal_color_influence_fac = QSlider(Qt.Horizontal)
-        self.slider_sal_color_influence_fac.setRange(1, 500)
-        self.slider_sal_color_influence_fac.valueChanged.connect(self.update_props)
-        layout_box.addWidget(self.slider_sal_color_influence_fac)
+        self.slider_sal_propagation_fac =\
+            self.create_slider(layout_box, "Propagation", (1, 1000))
+        self.slider_sal_segments =\
+            self.create_slider(layout_box, "Segments", (1, 800))
+        self.slider_sal_compactness =\
+            self.create_slider(layout_box, "Compactness", (1, 20))
+        self.slider_sal_color_influence_fac =\
+            self.create_slider(layout_box, "Color Influence", (1, 500))
 
         self.box_sal.setLayout(layout_box)
-        layout.addWidget(self.box_sal)
+        #layout.addWidget(self.box_sal)
+        
+
+
+        layout.addWidget(QLabel("<b>Kuwahara</b>"))
+        self.slider_kuwa_radius_flt =\
+            self.create_slider(layout, "Radius", (50, 2400))
+        self.slider_kuwa_alpha_fac =\
+            self.create_slider(layout, "Alpha", (100, 1000))
+        self.slider_kuwa_spill_flt =\
+            self.create_slider(layout, "Hardness", (1, 1600))
+
+        layout.addWidget(QLabel("Pass"))
+        self.combo_kuwa_pass = QComboBox()
+        self.combo_kuwa_pass.addItems(["Output", "Structure", "Blur", "Orientation"])
+        self.combo_kuwa_pass.currentTextChanged.connect(self.update_props)
+        layout.addWidget(self.combo_kuwa_pass)
 
         button_defaults = QPushButton("Defaults")
         button_defaults.clicked.connect(self.set_defaults)
         layout.addWidget(button_defaults)
+
+        check_realtime = QCheckBox("Realtime")
+        def refresh_sliders():
+            for s in self.sliders:
+                s.setTracking(check_realtime.isChecked())
+        check_realtime.clicked.connect(refresh_sliders)
+        layout.addWidget(check_realtime)
+
+    def create_slider(self, layout, name, range):
+        assert len(range) == 2
+        layout.addWidget(QLabel(name))
+        slider = QSlider(Qt.Horizontal)
+        slider.setTracking(False)
+        slider.setRange(range[0], range[1])
+        slider.valueChanged.connect(self.update_props)
+        layout.addWidget(slider)
+        self.sliders.append(slider)
+        return slider
 
     def set_defaults(self):
         self.combo_sal_method.setCurrentText("GMBR")
@@ -189,15 +207,27 @@ class Sidebar(QWidget):
         self.slider_sal_compactness.setValue(10)
         self.slider_sal_color_influence_fac.setValue(100)
 
+        self.combo_kuwa_pass.setCurrentText("Output")
+        self.slider_kuwa_radius_flt.setValue(600)
+        self.slider_kuwa_alpha_fac.setValue(1000)
+        self.slider_kuwa_spill_flt.setValue(800)
+
     def update_props(self):
         self.box_sal.setDisabled(self.combo_sal_method.currentText() != "GMBR")
 
         self.filter.show_sal = self.btn_sal_visible.isChecked()
+
         self.filter.sal_method = self.combo_sal_method.currentText()
         self.filter.sal_propagation = self.slider_sal_propagation_fac.value() / 1000
         self.filter.sal_segments = self.slider_sal_segments.value()
         self.filter.sal_compactness = self.slider_sal_compactness.value()
         self.filter.sal_color_influence = self.slider_sal_color_influence_fac.value() / 1000
+
+        kuwa_pass = self.combo_kuwa_pass.currentText().lower()
+        self.filter.kuwa_early = None if kuwa_pass == "output" else kuwa_pass
+        self.filter.kuwa_radius = self.slider_kuwa_radius_flt.value() / 100
+        self.filter.kuwa_alpha = self.slider_kuwa_alpha_fac.value() / 1000
+        self.filter.kuwa_q = self.slider_kuwa_spill_flt.value() / 100
 
         if callable(self.props_changed):
             self.props_changed(self)
@@ -217,8 +247,8 @@ class ImageView(QWidget):
         self.offset = QPointF(0.0, 0.0)
         
         # state
-        self.pixmap = None
-        self.view_pixmap = None
+        self.pixmap: QPixmap = None
+        self.view_pixmap: QPixmap = None
 
         self.dragging = False
         self.last_mouse_pos = None
@@ -230,8 +260,18 @@ class ImageView(QWidget):
         self.selection_changed = None
 
         # options
-        self.min_scale = 0.1
-        self.max_scale = 10.0
+        self.min_scale = 1 / 8
+        self.max_scale = 16
+
+        tile_size = 16
+        self._checker = QPixmap(tile_size * 2, tile_size * 2)
+        self._checker.fill(QColor(0, 0, 0, 0))
+        p = QPainter(self._checker)
+        p.fillRect(tile_size, 0, tile_size, tile_size, QColor(45, 45, 45, 128))
+        p.fillRect(0, tile_size, tile_size, tile_size, QColor(45, 45, 45, 128))
+        p.end()
+
+        QTimer.singleShot(0, self.fit_to_view)
 
     def set_zoom(self, factor):
         """Sets the zoom factor directly, keeping the center view fixed."""
@@ -381,26 +421,36 @@ class ImageView(QWidget):
         painter.translate(self.offset)
         painter.scale(self.scale, self.scale)
 
-        if self.selection is not None:
+        if self.selection is not None: # draw ghost
             painter.setOpacity(0.5)
         
         painter.drawPixmap(0, 0, self.pixmap)
 
         painter.setOpacity(1)
+
         # selection
         if self.selection is not None:
             pen = QPen(QColor(0, 120, 215), 2)
             pen.setCosmetic(True)
             painter.setPen(pen)
             painter.drawRect(self.selection)
-            
+            # actually draw
+            painter.drawPixmap(self.selection, self.pixmap, self.selection)
+
+        # draw dummy
         if self.view_pixmap is None or self.view_pixmap.isNull():
-            painter.setPen(QColor(160, 160, 160))
-            painter.drawText(self.selection if self.selection is not None else self.pixmap.rect(), Qt.AlignCenter, "Empty")
+            r = self.selection if self.selection is not None else self.pixmap.rect()
+            painter.drawTiledPixmap(r, self._checker, r.topLeft())
             return
-        
+
+        # draw selection
         painter.drawPixmap(self.selection or QPoint(0, 0), self.view_pixmap)
 
+    def resizeEvent(self, event):
+        if event.oldSize().isValid() and self.can_interact():
+            delta = event.size() - event.oldSize()
+            self.offset += QPointF(delta.width() / 2.0, delta.height() / 2.0)
+        super().resizeEvent(event)
 
     def set_view_pixmap(self, pixmap):
         self.view_pixmap = pixmap

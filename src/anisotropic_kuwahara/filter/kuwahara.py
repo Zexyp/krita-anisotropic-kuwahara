@@ -1,133 +1,351 @@
+import math
 import numpy as np
-import numba as nb
+import moderngl
 
-def structure_tensor_field(rgb, sigma_grad=1.0, sigma_tensor=2.0):
-    """Edge tangent angle phi and anisotropy A from the structure tensor (Sec. IV-A)."""
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    gray = cv2.GaussianBlur(gray, (0, 0), sigma_grad)
-    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+from ..anisotropic_kuwahara import log
 
-    Jxx = cv2.GaussianBlur(gx * gx, (0, 0), sigma_tensor)
-    Jyy = cv2.GaussianBlur(gy * gy, (0, 0), sigma_tensor)
-    Jxy = cv2.GaussianBlur(gx * gy, (0, 0), sigma_tensor)
+N_SECTORS = 8
+BLUR_HALF = 6
+TENSOR_BLUR_SIGMA = 2.0
+KERNEL_SIZE = 32
 
-    tmp = np.sqrt((Jxx - Jyy) ** 2 + 4 * Jxy ** 2)
-    l1 = 0.5 * (Jxx + Jyy + tmp)   # lambda_1 >= lambda_2
-    l2 = 0.5 * (Jxx + Jyy - tmp)
+VERTEX = """
+#version 330 core
 
-    theta = 0.5 * np.arctan2(2 * Jxy, Jxx - Jyy)  # dominant gradient direction
-    phi = theta + np.pi / 2                        # edge tangent = gradient rotated 90 deg
-    A = (l1 - l2) / (l1 + l2 + 1e-8)
-    return phi.astype(np.float32), A.astype(np.float32)
+in vec2 in_position;
 
-@nb.njit(parallel=True, cache=True)
-def _kuwahara_pixels(padded, cphi, sphi, a, b, ys, xs, out, R, k, h, sigma_r,
-                     N, soft, q):
-    C = padded.shape[2]
-    sector_w = 2.0 * np.pi / N
-    sw = soft * sector_w
-    for t in nb.prange(ys.shape[0]):
-        y = ys[t]
-        x = xs[t]
-        ca = cphi[y, x]
-        sa = sphi[y, x]
-        aa = a[y, x]
-        bb = b[y, x]
+void main() {
+    gl_Position = vec4(in_position, 0.0, 1.0);
+}
+"""
 
-        num = np.zeros((N, C), np.float32)
-        num2 = np.zeros((N, C), np.float32)
-        den = np.zeros(N, np.float32)
+STRUCTURE_FRAG = """
+#version 330 core
 
-        for dy in range(-R, R + 1):
-            for dx in range(-R, R + 1):
-                r0 = ca * dx + sa * dy
-                r1 = -sa * dx + ca * dy
-                u0 = k * aa * r0
-                u1 = k * bb * r1
-                rad = np.sqrt(u0 * u0 + u1 * u1)
-                if rad > h:
-                    continue
-                psi = np.arctan2(u1, u0)
-                radial = np.exp(-rad * rad / (2.0 * sigma_r * sigma_r))
-                py = y + R + dy
-                px = x + R + dx
-                for i in range(N):
-                    dd = psi - i * sector_w
-                    dd = np.arctan2(np.sin(dd), np.cos(dd))   # wrap to (-pi, pi]
-                    w = np.float32(np.exp(-dd * dd / (2.0 * sw * sw)) * radial)
-                    for c in range(C):
-                        s = padded[py, px, c]
-                        num[i, c] += w * s
-                        num2[i, c] += w * s * s
-                    den[i] += w
+uniform sampler2D src;
 
-        logw = np.empty(N, np.float64)
-        means = np.zeros((N, C), np.float64)
-        for i in range(N):
-            cnt = den[i] + 1e-8
-            vs = 0.0
-            for c in range(C):
-                m = num[i, c] / cnt
-                means[i, c] = m
-                vs += num2[i, c] / cnt - m * m
-            var = max(vs, 0.0)
-            if den[i] <= 1e-6:
-                var = 1e6
-            logw[i] = -q * np.log(var + 1e-3)
+out vec4 fragColor;
 
-        mx = logw[0]
-        for i in range(1, N):
-            if logw[i] > mx:
-                mx = logw[i]
+vec3 px(vec2 uv, vec2 scale, vec2 o) {
+    return texture(src, uv + o * scale).rgb;
+}
 
-        tot = 0.0
-        acc = np.zeros(C, np.float64)
-        for i in range(N):
-            ws = np.exp(logw[i] - mx)
-            if den[i] <= 1e-6:
-                ws = 0.0
-            tot += ws
-            for c in range(C):
-                acc[c] += ws * means[i, c]
-        for c in range(C):
-            out[y, x, c] = acc[c] / (tot + 1e-8)
+void main() {
+    vec2 size = vec2(textureSize(src, 0));
+    vec2 scale = 1.0 / size;
+    vec2 current = gl_FragCoord.xy / size;
 
-def multiscale_kuwahara(img, phi, A, saliency, sigma_r=3.0, g=0.4,
-                        levels=(0.0, 0.5, 1.0), iters=2, alpha=1.0,
-                        N=8, soft=0.5, q=8.0):
-    h = 2.0 * sigma_r
-    a = (alpha / (alpha + A)).astype(np.float32)
-    b = ((alpha + A) / alpha).astype(np.float32)
-    cphi = np.ascontiguousarray(np.cos(phi), dtype=np.float32)
-    sphi = np.ascontiguousarray(np.sin(phi), dtype=np.float32)
+    // sobel x
+    vec3 u =       - px(current, scale, vec2(-1.0, -1.0))
+             - 2.0 * px(current, scale, vec2(-1.0,  0.0))
+                   - px(current, scale, vec2(-1.0,  1.0))
+                   + px(current, scale, vec2( 1.0, -1.0))
+             + 2.0 * px(current, scale, vec2( 1.0,  0.0))
+                   + px(current, scale, vec2( 1.0, 1.0));
 
-    # Assign each pixel to its nearest saliency level (unchanged from before)
-    lv = np.asarray(levels, np.float32)
-    idx = np.argmin(np.abs(saliency[..., None] - lv[None, None, :]), axis=-1)
-    level_pixels = []
-    for j in range(len(levels)):
-        ys, xs = np.nonzero(idx == j)
-        level_pixels.append((ys.astype(np.int64), xs.astype(np.int64)))
+    u = u / 4.0;
 
-    # Per-level scale and radius, computed over the whole image as in the reference
-    level_params = []
-    for p in levels:
-        k = (g + p) / (1.0 + g)
-        R = int(np.ceil(h / (k * np.minimum(a, b).min())))
-        level_params.append((k, R))
+    // sobel y
+    vec3 v =       - px(current, scale, vec2(-1.0, -1.0)) 
+             - 2.0 * px(current, scale, vec2( 0.0, -1.0))
+                   - px(current, scale, vec2( 1.0, -1.0))
+                   + px(current, scale, vec2(-1.0,  1.0))
+             + 2.0 * px(current, scale, vec2( 0.0,  1.0))
+                   + px(current, scale, vec2( 1.0,  1.0));
+    v = v / 4.0;
 
-    out = np.ascontiguousarray(img, dtype=np.float32)
-    for _ in range(iters):
-        result = np.zeros_like(out)
-        for j in range(len(levels)):
-            ys, xs = level_pixels[j]
-            if ys.size == 0:
-                continue
-            k, R = level_params[j]
-            padded = np.ascontiguousarray(
-                np.pad(out, pad_width=((R, R), (R, R), (0, 0)), mode='symmetric'))
-            _kuwahara_pixels(padded, cphi, sphi, a, b, ys, xs, result,
-                             R, k, h, sigma_r, N, soft, q)
-        out = result
-    return out
+    // mag x, mag y
+    fragColor = vec4(dot(u, u), dot(v, v), dot(u, v), 1.0);
+}
+"""
+
+BLUR_FRAG = """
+#version 330 core
+
+%defines%
+
+uniform sampler2D src;
+uniform vec2 dir;
+uniform float weights[N_WEIGHTS]; // ntaps
+
+out vec4 fragColor;
+
+void main() {
+    vec2 size = vec2(textureSize(src, 0));
+    vec2 uv = gl_FragCoord.xy / size;
+    vec2 step = dir / size;
+    vec4 result = vec4(0.0);
+    for (int i = -RADIUS; i <= RADIUS; ++i) {
+        result += weights[i + RADIUS] * texture(src, uv + float(i) * step);
+    }
+    fragColor = result;
+}
+"""
+
+ORIENTATION_FRAG = """
+#version 330 core
+
+uniform sampler2D blurred;
+
+out vec4 fragColor;
+
+void main() {
+    vec2 size = vec2(textureSize(blurred, 0));
+    vec2 uv = gl_FragCoord.xy / size;
+    vec3 b = texture(blurred, uv).xyz;
+
+    float disc = sqrt((b.y - b.x) * (b.y - b.x) + 4.0 * b.z * b.z);
+    float l1 = 0.5 * (b.y + b.x + disc);
+    float l2 = 0.5 * (b.y + b.x - disc);
+
+    vec2 t = vec2(l1 - b.x, -b.z);
+    vec2 dir = (length(t) > 1e-8) ? normalize(t) : vec2(0.0, 1.0);
+    float angle = atan(dir.y, dir.x);
+    float aniso = (l1 + l2 > 1e-8) ? (l1 - l2) / (l1 + l2) : 0.0;
+
+    fragColor = vec4(dir, angle, aniso);
+}
+"""
+
+# TODO
+KUWAHARA_FRAG = """
+#version 330 core
+
+%defines%
+
+const float PI = 3.14159265358979;
+
+uniform sampler2D src;
+uniform sampler2D orient;
+uniform sampler2D kernel;
+uniform float radius;
+uniform float alpha;
+uniform float q;
+out vec4 fragColor;
+
+// Mathematical rotation by theta (column-major GLSL constructor)
+mat2 rot(float t) {
+    return mat2(cos(t), sin(t), -sin(t), cos(t));
+}
+
+void main() {
+    vec2 size = vec2(textureSize(src, 0));
+    vec2 uv = gl_FragCoord.xy / size;
+
+    vec4 t = texture(orient, uv);
+    float phi = t.z;
+    float A = t.w;
+
+    float a = radius * (alpha + A) / alpha;
+    float b = radius * alpha / (alpha + A);
+
+    float cp = cos(phi);
+    float sp = sin(phi);
+
+    // Maps the ellipse onto a disc of radius 0.5: S * R(-phi)
+    mat2 SR = mat2(0.5 / a, 0.0, 0.0, 0.5 / b) * rot(-phi);
+    mat2 Rstep = rot(-2.0 * PI / float(N_SECTORS));
+
+    int max_x = int(sqrt(a * a * cp * cp + b * b * sp * sp)) + 1;
+    int max_y = int(sqrt(a * a * sp * sp + b * b * cp * cp)) + 1;
+
+    vec4 m[N_SECTORS];   // rgb: sum(c * w), a: sum(w)
+    vec3 s[N_SECTORS];   // sum(c * c * w)
+    for (int k = 0; k < N_SECTORS; ++k) {
+        m[k] = vec4(0.0);
+        s[k] = vec3(0.0);
+    }
+
+    for (int j = -max_y; j <= max_y; ++j) {
+        for (int i = -max_x; i <= max_x; ++i) {
+            vec2 p = vec2(float(i), float(j));
+            vec2 v = SR * p;
+            if (dot(v, v) <= 0.25) {
+                vec3 c = texture(src, uv + p / size).rgb;
+                vec3 cc = c * c;
+                for (int k = 0; k < N_SECTORS; ++k) {
+                    // w_k = kernel(0.5 + R(-2*pi*k/N_SECTORS) * S * R(-phi) * x)
+                    float w = texture(kernel, vec2(0.5) + v).x;
+                    m[k] += vec4(c * w, w);
+                    s[k] += cc * w;
+                    v = Rstep * v;
+                }
+            }
+        }
+    }
+
+    vec3 sum_c = vec3(0.0);
+    float sum_w = 0.0;
+    for (int k = 0; k < N_SECTORS; ++k) {
+        float W = max(m[k].w, 1e-6);
+        vec3 mean = m[k].rgb / W;
+        vec3 var = max(s[k] / W - mean * mean, vec3(0.0));
+        float sigma2 = var.r + var.g + var.b;
+        float ak = 1.0 / (1.0 + pow(255.0 * sigma2, q * 0.5));
+        sum_c += ak * mean;
+        sum_w += ak;
+    }
+
+    fragColor = vec4(sum_c / max(sum_w, 1e-12), 1.0);
+}
+"""
+
+
+def gaussian_kernel_1d(sigma):
+    r = int(math.ceil(3.0 * sigma))
+    x = np.arange(-r, r + 1, dtype=np.float64)
+    k = np.exp(-(x * x) / (2.0 * sigma * sigma))
+    return k / k.sum()
+
+
+def blur_separable_np(img, sigma):
+    k = gaussian_kernel_1d(sigma)
+    pad = len(k) // 2
+    h, w = img.shape
+    tmp = np.pad(img, ((0, 0), (pad, pad)), mode="constant")
+    tmp = sum(k[i] * tmp[:, i:i + w] for i in range(len(k)))
+    tmp = np.pad(tmp, ((pad, pad), (0, 0)), mode="constant")
+    return sum(k[i] * tmp[i:i + h, :] for i in range(len(k)))
+
+
+def build_kernel(size=KERNEL_SIZE, n=N_SECTORS):
+    """Precompute w0 = (chi0 * G_ss) * G_sr on a size x size grid (Section 1.3)."""
+    sigma_r = 0.5 * (size - 1) / 2.0          # 7.75 for size 32
+    sigma_s = 0.33 * sigma_r
+
+    c = np.arange(size) + 0.5 - size / 2.0    # texel-centred coordinates, origin in the middle
+    X, Y = np.meshgrid(c, c)                  # row index = Y, column index = X
+
+    theta = np.arctan2(Y, X)
+    radius = np.hypot(X, Y)
+    chi0 = ((np.abs(theta) <= np.pi / n) & (radius <= size / 2.0)).astype(np.float64)
+
+    blurred = blur_separable_np(chi0, sigma_s)
+    w0 = blurred * np.exp(-(X * X + Y * Y) / (2.0 * sigma_r * sigma_r))
+    return (w0 / w0.max()).astype("f4")
+
+
+def make_pass(ctx, quad, fragment_src):
+    assert "%defines%" not in fragment_src
+    prog = ctx.program(vertex_shader=VERTEX, fragment_shader=fragment_src)
+    vao = ctx.vertex_array(prog, [(quad, "2f", "in_position")])
+    return prog, vao
+
+
+def run_pass(fbo, vao):
+    fbo.use()
+    fbo.clear()
+    vao.render(moderngl.TRIANGLES)
+
+
+def assemble_shader(src, **kwargs):
+    defines = "\n".join(f"#define {k} {v}" for k, v in kwargs.items())
+    return src.replace("%defines%", defines)
+
+
+def anisotropic_kuwahara(data, w, h, radius=6.0, alpha=1.0, q=8.0, early=None):
+    image = np.frombuffer(data, dtype=np.uint8)
+    assert image.size == w * h * 4
+    image = image.reshape(h, w, 4)
+
+    ctx = moderngl.create_standalone_context()
+    log("ctx info\n" +
+        f"  vendor:   {ctx.info["GL_VENDOR"]}\n" +
+        f"  renderer: {ctx.info["GL_RENDERER"]}\n" +
+        f"  version:  {ctx.info["GL_VERSION"]}")
+    
+    try:
+        quad = ctx.buffer(np.array([
+            -1.0, -1.0,
+             3.0, -1.0,
+            -1.0,  3.0
+        ], dtype="f4")) # let the clipping do some work
+
+        # GL textures start at the bottom row, so flip the image on upload
+        tex_src = ctx.texture((w, h), 4, np.ascontiguousarray(np.flipud(image)).tobytes())
+        tex_src.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        tex_src.repeat_x = False
+        tex_src.repeat_y = False
+
+        def float_target():
+            tex = ctx.texture((w, h), 4, dtype="f4")
+            tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+            tex.repeat_x = False
+            tex.repeat_y = False
+            return tex, ctx.framebuffer(color_attachments=[tex])
+        
+        def convert_result(framebuf):
+            # rgba float readback
+            result = np.frombuffer(framebuf.read(components=4, dtype="f4"), dtype=np.float32)
+            result = result.reshape(h, w, 4)
+            # convert to rgba8
+            result = (np.clip(result, 0, 1) * 255 + 0.5).astype(np.uint8)
+            return np.ascontiguousarray(np.flipud(result)).tobytes()
+
+        tex_structure, fbo_structure = float_target()
+        tex_blur_x, fbo_blur_x = float_target()
+        tex_blur_y, fbo_blur_y = float_target()
+        tex_orientation, fbo_orientation = float_target()
+        _, fbo_output = float_target()
+
+        kernel = build_kernel()
+        tex_kernel = ctx.texture((KERNEL_SIZE, KERNEL_SIZE), 1, kernel.tobytes(), dtype="f4")
+        tex_kernel.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        tex_kernel.repeat_x = False
+        tex_kernel.repeat_y = False
+
+        # structure pass
+        prog, vao = make_pass(ctx, quad, STRUCTURE_FRAG)
+        prog["src"].value = 0
+        tex_src.use(0)
+        run_pass(fbo_structure, vao)
+        if early == "structure":
+            return convert_result(fbo_structure)
+
+        # blur pass
+        num_weights = 2 * BLUR_HALF + 1
+        blur_src = assemble_shader(BLUR_FRAG, N_WEIGHTS = num_weights, RADIUS = BLUR_HALF)
+        prog, vao = make_pass(ctx, quad, blur_src)
+        prog["src"].value = 0
+        prog["weights"].write(gaussian_kernel_1d(TENSOR_BLUR_SIGMA).astype("f4").tobytes())
+
+        # blur x
+        prog["dir"].value = (1.0, 0.0)
+        tex_structure.use(0)
+        run_pass(fbo_blur_x, vao)
+
+        # blur y
+        prog["dir"].value = (0.0, 1.0)
+        tex_blur_x.use(0)
+        run_pass(fbo_blur_y, vao)
+
+        if early == "blur":
+            return convert_result(fbo_blur_y)
+
+        # create orientation map
+        prog, vao = make_pass(ctx, quad, ORIENTATION_FRAG)
+        prog["blurred"].value = 0
+        tex_blur_y.use(0)
+        run_pass(fbo_orientation, vao)
+
+        if early == "orientation":
+            return convert_result(fbo_orientation)
+
+        # finally anisotropic kuwahara
+        kuwahara_src = assemble_shader(KUWAHARA_FRAG, N_SECTORS = N_SECTORS)
+        prog, vao = make_pass(ctx, quad, kuwahara_src)
+        prog["src"].value = 0
+        prog["orient"].value = 1
+        prog["kernel"].value = 2
+        prog["radius"].value = float(radius)
+        prog["alpha"].value = float(alpha)
+        prog["q"].value = float(q)
+        tex_src.use(0)
+        tex_orientation.use(1)
+        tex_kernel.use(2)
+        run_pass(fbo_output, vao)
+
+        return convert_result(fbo_output)
+        
+    finally:
+        ctx.release()
