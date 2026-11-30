@@ -11,18 +11,18 @@ class Filter():
         self.width = width
         self.height = height
 
-        self.sal_enable          = True
         self.show_sal            = False
-        self.sal_method          = "GMBR"
+        self.sal_method          = None
         self.sal_segments        = 200
         self.sal_compactness     = 10.0
         self.sal_propagation     = 0.99
         self.sal_color_influence = 0.1
 
-        self.kuwa_early  = None
-        self.kuwa_radius = 6.0
-        self.kuwa_alpha  = 1.0
-        self.kuwa_q      = 8.0
+        self.kuwa_early        = None
+        self.kuwa_radius       = 6.0
+        self.kuwa_alpha        = 1.0
+        self.kuwa_q            = 8.0
+        self.kuwa_n_sectors    = 2
 
         
 
@@ -58,13 +58,27 @@ class Filter():
         """
         
         log(f"rendering {view_x} {view_y} {view_width} {view_height}")
+        log(f"""
+sal_method          = {self.sal_method}
+sal_segments        = {self.sal_segments}
+sal_compactness     = {self.sal_compactness}
+sal_propagation     = {self.sal_propagation}
+sal_color_influence = {self.sal_color_influence}
+
+kuwa_early          = {self.kuwa_early}
+kuwa_radius         = {self.kuwa_radius}
+kuwa_alpha          = {self.kuwa_alpha}
+kuwa_q              = {self.kuwa_q}
+kuwa_n_sectors      = {self.kuwa_n_sectors}
+""")
 
         cropped = self.crop_rgba(self.data, self.width, self.height, view_x, view_y, view_width, view_height)
         
         pixels = anisotropic_kuwahara(cropped, view_width, view_height, early=self.kuwa_early,
                                       radius=self.kuwa_radius,
                                       alpha=self.kuwa_alpha,
-                                      q=self.kuwa_q)
+                                      q=self.kuwa_q,
+                                      sectors=self.kuwa_n_sectors)
 
         return pixels
 

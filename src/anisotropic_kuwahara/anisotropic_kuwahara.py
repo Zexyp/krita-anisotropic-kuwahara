@@ -14,6 +14,7 @@ ICON_NOVISIBLE = _app.icon("novisible")
 ICON_OK = _app.icon("dialog-ok")
 ICON_CANCEL = _app.icon("dialog-cancel")
 ICON_REFRESH = _app.icon("view-refresh")
+ICON_MAXIMIZE = _app.icon("view-fullscreen")
 
 def preserve_gl_context(func):
     @wraps(func)
@@ -66,13 +67,12 @@ class AnisotropicKuwahara(Extension):
 
         main_window = self.app.activeWindow().qwindow()
 
-        from .dialog import GLFilterWindow
-
         w, h = doc.width(), doc.height()
         raw = bytes(node.pixelData(0, 0, w, h))
         rgba = self._rgba_swapped(raw, w, h)
 
-        dialog = GLFilterWindow(parent=main_window,
+        from .dialog import FilterWindow
+        dialog = FilterWindow(parent=main_window,
                                 data=rgba,
                                 width=w,
                                 height=h)
